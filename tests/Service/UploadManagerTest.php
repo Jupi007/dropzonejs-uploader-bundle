@@ -8,6 +8,7 @@ use Jupi\DropzoneJsUploaderBundle\Chunk\Chunk;
 use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
 use Jupi\DropzoneJsUploaderBundle\Chunk\FilesystemChunkStorage;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadFailedException;
+use Jupi\DropzoneJsUploaderBundle\File\AssembledFile;
 use Jupi\DropzoneJsUploaderBundle\Service\UploadManager;
 use Jupi\DropzoneJsUploaderBundle\Tests\Fixtures\UploadTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -38,7 +39,8 @@ final class UploadManagerTest extends UploadTestCase
 
         $file = $this->createManager($path)->handle($this->createChunkRequest($this->createFile('BB'), 1, 2));
 
-        self::assertSame($path, $file?->getPathname());
+        self::assertInstanceOf(AssembledFile::class, $file);
+        self::assertSame($path, $file->getPathname());
         self::assertSame('file.txt', $file->getClientOriginalName());
         self::assertSame('text/plain', $file->getClientMimeType());
         self::assertTrue($file->isValid());

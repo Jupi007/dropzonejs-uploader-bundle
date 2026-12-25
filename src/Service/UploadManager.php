@@ -8,6 +8,7 @@ use Jupi\DropzoneJsUploaderBundle\Chunk\Chunk;
 use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadAlreadyCompletedException;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadFailedException;
+use Jupi\DropzoneJsUploaderBundle\File\AssembledFile;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -83,12 +84,7 @@ final class UploadManager
         $this->completedUploads?->start($chunk->uploadId);
         $request->attributes->set(self::COMPLETED_ATTRIBUTE, $chunk->uploadId);
 
-        return new UploadedFile(
-            path: $path,
-            originalName: $file->getClientOriginalName(),
-            mimeType: mime_content_type($path) ?: null,
-            test: true,
-        );
+        return new AssembledFile($path, $file->getClientOriginalName());
     }
 
     /**
