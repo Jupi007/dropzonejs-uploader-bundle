@@ -24,9 +24,7 @@ class DropzoneJsValueResolver implements ValueResolverInterface
             return [];
         }
 
-        $attributes = $argument->getAttributes(MapDropzoneJsUpload::class, ArgumentMetadata::IS_INSTANCEOF);
-
-        if (!isset($attributes[0]) && !$attributes[0] instanceof MapDropzoneJsUpload) {
+        if ([] === $argument->getAttributes(MapDropzoneJsUpload::class, ArgumentMetadata::IS_INSTANCEOF)) {
             return [];
         }
 

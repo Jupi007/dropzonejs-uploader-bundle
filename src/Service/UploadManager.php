@@ -104,18 +104,18 @@ class UploadManager implements ResetInterface
             }
         } else {
             $this->filesystem->appendToFile($tempFilePath, $chunk->getContent());
-
-            if ($dzRequest->isLastChunk()) {
-                return new UploadedFile(
-                    path: $tempFilePath,
-                    originalName: $chunk->getClientOriginalName(),
-                    mimeType: mime_content_type($tempFilePath),
-                    test: true,
-                );
-            }
         }
 
-        return null;
+        if (!$dzRequest->isLastChunk()) {
+            return null;
+        }
+
+        return new UploadedFile(
+            path: $tempFilePath,
+            originalName: $chunk->getClientOriginalName(),
+            mimeType: mime_content_type($tempFilePath) ?: null,
+            test: true,
+        );
     }
 
     private function isChunkedRequest(): bool

@@ -10,6 +10,8 @@ use Symfony\Component\HttpFoundation\Request;
 
 class DropzoneChunkedRequest
 {
+    private const UUID_PATTERN = '/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i';
+
     private UploadedFile $file;
     private string $uuid;
     private int $chunkIndex;
@@ -22,12 +24,26 @@ class DropzoneChunkedRequest
     {
         $this->file = $this->fetchRequestFile($request, 'file');
 
-        $this->uuid = $this->fetchStringRequestInput($request, 'dzuuid');
-        $this->chunkIndex = $this->fetchIntRequestInput($request, 'dzchunkindex');
-        $this->chunkSize = $this->fetchIntRequestInput($request, 'dzchunksize');
-        $this->chunkByteOffset = $this->fetchIntRequestInput($request, 'dzchunkbyteoffset');
-        $this->totalChunkCount = $this->fetchIntRequestInput($request, 'dztotalchunkcount');
-        $this->totalFileSize = $this->fetchIntRequestInput($request, 'dztotalfilesize');
+        $this->uuid = $this->fetchUuidRequestInput($request, 'dzuuid');
+        $this->chunkIndex = $this->fetchIntRequestInput($request, 'dzchunkindex', min: 0);
+        $this->chunkSize = $this->fetchIntRequestInput($request, 'dzchunksize', min: 1);
+        $this->chunkByteOffset = $this->fetchIntRequestInput($request, 'dzchunkbyteoffset', min: 0);
+        $this->totalChunkCount = $this->fetchIntRequestInput($request, 'dztotalchunkcount', min: 1);
+        $this->totalFileSize = $this->fetchIntRequestInput($request, 'dztotalfilesize', min: 0);
+    }
+
+    /**
+     * The UUID is used to build the temp file path, so it must never contain anything else than a UUID.
+     */
+    private function fetchUuidRequestInput(Request $request, string $key): string
+    {
+        $input = $this->fetchStringRequestInput($request, $key);
+
+        if (1 !== preg_match(self::UUID_PATTERN, $input)) {
+            throw new BadDropzoneRequest(\sprintf('The "%s" request input key is not a valid UUID.', $key));
+        }
+
+        return $input;
     }
 
     private function fetchStringRequestInput(Request $request, string $key): string
@@ -41,12 +57,16 @@ class DropzoneChunkedRequest
         return $input;
     }
 
-    private function fetchIntRequestInput(Request $request, string $key): int
+    private function fetchIntRequestInput(Request $request, string $key, int $min): int
     {
         $input = $request->request->filter($key, filter: \FILTER_VALIDATE_INT, options: ['flags' => \FILTER_NULL_ON_FAILURE]);
 
         if (!\is_int($input)) {
             throw new BadDropzoneRequest(\sprintf('The "%s" request input key is missing.', $key));
+        }
+
+        if ($input < $min) {
+            throw new BadDropzoneRequest(\sprintf('The "%s" request input key must be at least %d.', $key, $min));
         }
 
         return $input;
@@ -90,7 +110,15 @@ class DropzoneChunkedRequest
 
     public function getLastChunkSize(): int
     {
-        return $this->totalFileSize % $this->chunkSize;
+        // Dropzone.js sends an empty file as a single empty chunk
+        if (0 === $this->totalFileSize) {
+            return 0;
+        }
+
+        $remainder = $this->totalFileSize % $this->chunkSize;
+
+        // The last chunk is a full one when the file size is an exact multiple of the chunk size
+        return 0 === $remainder ? $this->chunkSize : $remainder;
     }
 
     public function getChunkByteOffset(): int
