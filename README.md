@@ -80,7 +80,7 @@ class AppController extends AbstractController
     {
         // Some chunks are still missing
         if (null === $file) {
-            return new JsonResponse(['done' => false]);
+            return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
         // Assuming it is a correctly configured VichUploadable class
@@ -90,10 +90,25 @@ class AppController extends AbstractController
         $em->persist($entity);
         $em->flush();
 
-        return new JsonResponse(['done' => true, 'id' => $entity->getId()]);
+        return new Response();
+
+        // Available in the "success" event of Dropzone.js
+        // return new JsonResponse(['id' => $entity->getId()]);
     }
 }
 ```
+
+Dropzone.js only needs a successful status code. If your own JavaScript code needs some data about the file, such as its
+id, return the `JsonResponse` instead and read it from the `success` event:
+
+```js
+dropzone.on('success', (file, response) => {
+    file.entityId = response.id;
+});
+```
+
+With `parallelChunkUploads`, `response` is the last one received, which may not be the one containing the `id`. In this
+case, look for it inside the responses of the chunks (`file.upload.chunks`).
 
 When the upload fails, the controller isn't called: an `UploadFailedException` is thrown, and rendered as a plain text
 response which is displayed by Dropzone.js.
