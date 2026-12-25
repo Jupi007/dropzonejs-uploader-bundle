@@ -40,16 +40,17 @@ in the `config/bundles.php` file of your project:
 
 return [
     // ...
-    Jupi\DropzoneJsUploaderBundle\DropzoneJsUploaderBundle::class => ['all' => true],
+    Jupi\DropzoneJsUploaderBundle\JupiDropzoneJsUploaderBundle::class => ['all' => true],
 ];
 ```
 
 Usage
 =====
 
-The way of working of this bundle is very simple. It provides a param converter which handle the current request and pass the uploaded file to the controller
+Add the `#[MapDropzoneJsUpload]` attribute to a nullable `UploadedFile` argument of your controller to get the uploaded file.
 
-If the request is chunked, a temp file is created inside the system temp folder (using `sys_get_temp_dir()`) and `null` is passed to the controller until the file is entirely uploaded.
+If the upload is chunked, the file is assembled inside a temp folder and the argument is `null` until all the chunks have
+been received.
 
 I recommend to use [VichUploaderBundle](https://github.com/dustin10/VichUploaderBundle) to handle the database saving side.
 
@@ -60,14 +61,16 @@ namespace App\Controller;
 
 use App\Entity\File;
 use Doctrine\ORM\EntityManagerInterface;
-use Symfony\Component\HttpFoundation\File\UploadedFile;
-use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-// ...
 use Jupi\DropzoneJsUploaderBundle\Attribute\MapDropzoneJsUpload;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
 
 class AppController extends AbstractController
 {
-    #[Route("/upload", name:"upload")]
+    #[Route('/upload', name: 'upload', methods: ['POST'])]
     public function upload(
         EntityManagerInterface $em,
 
@@ -75,20 +78,85 @@ class AppController extends AbstractController
         ?UploadedFile $file,
     ): Response
     {
-        // Check if $file is not null, in case of a chunked request
-        if (null !== $file) {
-            // Assuming it is a correctly configured VichUploadable class
-            $entity = new File();
-            $entity->setFile($file);
-
-            $em->persist($entity);
-            $em->flush();
+        // Some chunks are still missing
+        if (null === $file) {
+            return new JsonResponse(['done' => false]);
         }
 
-        // Return a success resonse
-        // In case of an error, this bundle will correct the response format
-        // so Dropzone.JS will display the correct 500 error message
-        return new JsonResponse(['success' => true]);
+        // Assuming it is a correctly configured VichUploadable class
+        $entity = new File();
+        $entity->setFile($file);
+
+        $em->persist($entity);
+        $em->flush();
+
+        return new JsonResponse(['done' => true, 'id' => $entity->getId()]);
     }
 }
 ```
+
+When the upload fails, the controller isn't called: an `UploadFailedException` is thrown, and rendered as a plain text
+response which is displayed by Dropzone.js.
+
+The attribute accepts two options, which override the bundle configuration:
+
+```php
+#[MapDropzoneJsUpload(paramName: 'picture', maxFileSize: 5_000_000)]
+?UploadedFile $picture,
+```
+
+Outside of a controller argument, use the `Jupi\DropzoneJsUploaderBundle\Service\UploadManager` service.
+
+Configuration
+=============
+
+All the options are optional, here are their default values:
+
+```yaml
+# config/packages/jupi_dropzone_js_uploader.yaml
+
+jupi_dropzone_js_uploader:
+    # Where the chunks are assembled, sys_get_temp_dir() when null
+    temp_dir: null
+
+    # Seconds after which the files left inside the temp dir are removed, 0 to keep them
+    upload_ttl: 86400
+
+    # The "paramName" option of Dropzone.js
+    param_name: file
+
+    # In bytes, unlimited when not set
+    # max_file_size: 100000000
+```
+
+Chunked uploads
+---------------
+
+The `parallelChunkUploads` and `retryChunks` options of Dropzone.js are supported.
+
+- If your application runs on several servers, `temp_dir` must be shared between them. Otherwise, the upload fails with an
+  explicit error. To detect it, a cookie limited to the upload URL is added to the responses. It can't be detected when all
+  the chunks are sent at once by `parallelChunkUploads`, or when the browser doesn't send the cookies (`withCredentials`).
+- Move or copy the file during the request: it's removed from the temp dir once `upload_ttl` has elapsed.
+- The successful responses are kept for 24 hours inside the `cache.app` pool. If the client didn't receive one and sends
+  the file again, it gets the same response and the controller isn't called twice. While the controller is still running,
+  the file is rejected with a 409 status code. With several servers, this pool must be
+  shared too.
+- An upload belongs to the authenticated user and to the URL it's sent to, so another user can't alter it. Anonymous
+  uploads are only identified by the random UUID generated by Dropzone.js.
+
+### Custom storage
+
+To assemble the chunks another way, implement `ChunkStorageInterface` and replace the default service:
+
+```yaml
+# config/services.yaml
+
+services:
+    Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface: '@App\Upload\MyChunkStorage'
+```
+
+Upgrading
+=========
+
+See [UPGRADE-5.0.md](UPGRADE-5.0.md).

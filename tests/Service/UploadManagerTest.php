@@ -4,158 +4,149 @@ declare(strict_types=1);
 
 namespace Jupi\DropzoneJsUploaderBundle\Tests\Service;
 
+use Jupi\DropzoneJsUploaderBundle\Chunk\Chunk;
+use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
+use Jupi\DropzoneJsUploaderBundle\Chunk\FilesystemChunkStorage;
+use Jupi\DropzoneJsUploaderBundle\Exception\UploadFailedException;
 use Jupi\DropzoneJsUploaderBundle\Service\UploadManager;
+use Jupi\DropzoneJsUploaderBundle\Tests\Fixtures\UploadTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use Psr\Log\NullLogger;
-use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
+use Symfony\Component\Security\Core\Authentication\Token\UsernamePasswordToken;
+use Symfony\Component\Security\Core\User\InMemoryUser;
 
-final class UploadManagerTest extends TestCase
+final class UploadManagerTest extends UploadTestCase
 {
-    private const CHUNK_SIZE = 4;
-
-    private Filesystem $filesystem;
-    private RequestStack $requestStack;
-    private UploadManager $manager;
-    private string $uuid;
-    private string $sourceDir;
-
-    protected function setUp(): void
-    {
-        $this->filesystem = new Filesystem();
-        $this->requestStack = new RequestStack();
-        $this->manager = new UploadManager($this->requestStack, new NullLogger());
-
-        $hex = bin2hex(random_bytes(16));
-        $this->uuid = implode('-', [substr($hex, 0, 8), substr($hex, 8, 4), substr($hex, 12, 4), substr($hex, 16, 4), substr($hex, 20)]);
-
-        $this->sourceDir = sys_get_temp_dir().'/dropzone_tests_'.$hex;
-        $this->filesystem->mkdir($this->sourceDir);
-    }
-
-    protected function tearDown(): void
-    {
-        $this->filesystem->remove([$this->sourceDir, $this->getTempFilePath()]);
-    }
-
     public function testSingleRequest(): void
     {
-        $this->pushRequest([], $this->createFile('content'));
+        $file = $this->createFile('content');
 
-        $file = $this->manager->handleCurrentRequest();
-
-        self::assertSame('content', $file?->getContent());
-        self::assertFalse($this->manager->isUploadFailed());
+        self::assertSame($file, $this->createManager()->handle($this->createSingleRequest($file)));
     }
 
-    public function testMissingFileFails(): void
+    public function testPendingChunk(): void
     {
-        $this->pushRequest([], null);
-
-        self::assertNull($this->manager->handleCurrentRequest());
-        self::assertTrue($this->manager->isUploadFailed());
+        self::assertNull($this->createManager()->handle($this->createChunkRequest($this->createFile('AAAA'), 0, 2)));
     }
 
-    #[DataProvider('provideContents')]
-    public function testChunkedUpload(string $content): void
+    public function testCompletingChunk(): void
     {
-        $chunks = str_split($content, self::CHUNK_SIZE) ?: [''];
-        $lastIndex = \count($chunks) - 1;
+        $path = $this->workspace.'/assembled';
+        $this->filesystem->dumpFile($path, 'AAAABB');
 
-        foreach ($chunks as $index => $chunk) {
-            $file = $this->sendChunk($chunk, $index, \count($chunks), \strlen($content));
+        $file = $this->createManager($path)->handle($this->createChunkRequest($this->createFile('BB'), 1, 2));
 
-            self::assertFalse($this->manager->isUploadFailed(), $this->manager->getUploadFailedMessage());
+        self::assertSame($path, $file?->getPathname());
+        self::assertSame('file.txt', $file->getClientOriginalName());
+        self::assertSame('text/plain', $file->getClientMimeType());
+        self::assertTrue($file->isValid());
+    }
 
-            if ($index < $lastIndex) {
-                self::assertNull($file);
-            } else {
-                self::assertInstanceOf(UploadedFile::class, $file);
-                self::assertTrue($file->isValid());
-                self::assertSame($content, $file->getContent());
-                self::assertSame('file.txt', $file->getClientOriginalName());
+    public function testParamName(): void
+    {
+        $file = $this->createFile('content');
+        $manager = new UploadManager($this->createStorage(null), 'document');
+
+        self::assertSame($file, $manager->handle($this->createSingleRequest($file, 'document')));
+        self::assertSame($file, $manager->handle($this->createSingleRequest($file, 'picture'), 'picture'));
+    }
+
+    public function testMissingFile(): void
+    {
+        $this->assertRejected(400, Request::create('/', 'POST'));
+    }
+
+    #[DataProvider('provideUploadErrors')]
+    public function testUploadError(int $error, int $statusCode): void
+    {
+        $file = new UploadedFile('', 'file.txt', error: $error, test: true);
+
+        $this->assertRejected($statusCode, $this->createSingleRequest($file));
+        $this->assertRejected($statusCode, $this->createChunkRequest($file, 0, 2));
+    }
+
+    /**
+     * @return iterable<string, array{int, int}>
+     */
+    public static function provideUploadErrors(): iterable
+    {
+        yield 'too large' => [\UPLOAD_ERR_INI_SIZE, 413];
+        yield 'partial' => [\UPLOAD_ERR_PARTIAL, 400];
+        yield 'server misconfiguration' => [\UPLOAD_ERR_NO_TMP_DIR, 500];
+    }
+
+    public function testMaxFileSize(): void
+    {
+        $manager = new UploadManager($this->createStorage(null), maxFileSize: 6);
+
+        self::assertNotNull($manager->handle($this->createSingleRequest($this->createFile('123456'))));
+        self::assertNull($manager->handle($this->createChunkRequest($this->createFile('BB'), 1, 2)));
+
+        $this->assertRejected(413, $this->createSingleRequest($this->createFile('1234567')), $manager);
+        $this->assertRejected(413, $this->createChunkRequest($this->createFile('BBB'), 1, 2), $manager);
+        // Rejected from the first chunk when there are too many of them
+        $this->assertRejected(413, $this->createChunkRequest($this->createFile('AAAA'), 0, 3), $manager);
+
+        self::assertNotNull($manager->handle($this->createSingleRequest($this->createFile('1234567')), maxFileSize: 7));
+    }
+
+    public function testUploadsOfDifferentUsersAreIsolated(): void
+    {
+        $tokenStorage = new TokenStorage();
+        $manager = new UploadManager(new FilesystemChunkStorage($this->workspace.'/chunks'), tokenStorage: $tokenStorage);
+        $send = function (string $user, string $content, int $index) use ($tokenStorage, $manager): ?UploadedFile {
+            $tokenStorage->setToken(new UsernamePasswordToken(new InMemoryUser($user, null), 'main'));
+
+            return $manager->handle($this->createChunkRequest($this->createFile($content), $index, 2));
+        };
+
+        self::assertNull($send('alice', 'AAAA', 0));
+        self::assertNull($send('bob', 'EVIL', 1));
+        self::assertNull($send('bob', 'EVIL', 1));
+        self::assertSame('AAAABB', $send('alice', 'BB', 1)?->getContent());
+    }
+
+    private function createSingleRequest(UploadedFile $file, string $paramName = 'file'): Request
+    {
+        return Request::create('/', 'POST', files: [$paramName => $file]);
+    }
+
+    private function createManager(?string $assembledPath = null): UploadManager
+    {
+        return new UploadManager($this->createStorage($assembledPath));
+    }
+
+    private function createStorage(?string $assembledPath): ChunkStorageInterface
+    {
+        return new class($assembledPath) implements ChunkStorageInterface {
+            public function __construct(private readonly ?string $path)
+            {
             }
+
+            public function store(Chunk $chunk): ?string
+            {
+                return $this->path;
+            }
+
+            public function getId(): string
+            {
+                return 'test';
+            }
+        };
+    }
+
+    private function assertRejected(int $statusCode, Request $request, ?UploadManager $manager = null): void
+    {
+        try {
+            ($manager ?? $this->createManager())->handle($request);
+        } catch (UploadFailedException $e) {
+            self::assertSame($statusCode, $e->getStatusCode());
+
+            return;
         }
-    }
 
-    /**
-     * @return iterable<string, array{string}>
-     */
-    public static function provideContents(): iterable
-    {
-        yield 'partial last chunk' => ['AAAABBBBCC'];
-        yield 'exact multiple of the chunk size' => ['AAAABBBB'];
-        yield 'single partial chunk' => ['AA'];
-        yield 'single full chunk' => ['AAAA'];
-        yield 'empty file' => [''];
-    }
-
-    public function testUnexpectedChunkSizeFails(): void
-    {
-        self::assertNull($this->sendChunk('AA', 0, 2, 6));
-        self::assertTrue($this->manager->isUploadFailed());
-        self::assertFileDoesNotExist($this->getTempFilePath());
-    }
-
-    public function testZeroChunkSizeFails(): void
-    {
-        self::assertNull($this->sendChunk('AAAA', 0, 1, 4, ['dzchunksize' => '0']));
-        self::assertTrue($this->manager->isUploadFailed());
-    }
-
-    public function testPathTraversalIsRejected(): void
-    {
-        // "<uuid>/x" makes the "phpdropzonejs<uuid>" directory, then "<uuid>/../<dir>/evil.php" goes through it
-        self::assertNull($this->sendChunk('evil', 1, 3, 12, ['dzuuid' => $this->uuid.'/x']));
-        self::assertTrue($this->manager->isUploadFailed());
-        self::assertFileDoesNotExist($this->getTempFilePath());
-
-        $traversal = $this->uuid.'/../'.basename($this->sourceDir).'/evil.php';
-
-        self::assertNull($this->sendChunk('evil', 1, 3, 12, ['dzuuid' => $traversal]));
-        self::assertTrue($this->manager->isUploadFailed());
-        self::assertFileDoesNotExist($this->sourceDir.'/evil.php');
-    }
-
-    /**
-     * @param array<string, string> $inputs
-     */
-    private function sendChunk(string $content, int $index, int $count, int $totalSize, array $inputs = []): ?UploadedFile
-    {
-        $this->manager->reset();
-        $this->pushRequest($inputs + [
-            'dzuuid' => $this->uuid,
-            'dzchunkindex' => (string) $index,
-            'dzchunksize' => (string) self::CHUNK_SIZE,
-            'dzchunkbyteoffset' => (string) ($index * self::CHUNK_SIZE),
-            'dztotalchunkcount' => (string) $count,
-            'dztotalfilesize' => (string) $totalSize,
-        ], $this->createFile($content));
-
-        return $this->manager->handleCurrentRequest();
-    }
-
-    /**
-     * @param array<string, string> $inputs
-     */
-    private function pushRequest(array $inputs, ?UploadedFile $file): void
-    {
-        $this->requestStack->push(Request::create('/', 'POST', $inputs, files: null === $file ? [] : ['file' => $file]));
-    }
-
-    private function createFile(string $content): UploadedFile
-    {
-        $path = $this->filesystem->tempnam($this->sourceDir, 'chunk');
-        $this->filesystem->dumpFile($path, $content);
-
-        return new UploadedFile($path, 'file.txt', test: true);
-    }
-
-    private function getTempFilePath(): string
-    {
-        return sys_get_temp_dir().'/phpdropzonejs'.$this->uuid;
+        self::fail('The upload should have been rejected.');
     }
 }
