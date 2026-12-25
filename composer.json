@@ -21,6 +21,7 @@
     },
     "require-dev": {
         "symfony/framework-bundle": "^6.3 || ^7.0 || ^8.0",
+        "symfony/security-bundle": "^6.3 || ^7.0 || ^8.0",
         "symfony/security-core": "^6.3 || ^7.0 || ^8.0",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5"

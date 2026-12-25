@@ -7,6 +7,7 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
 use Jupi\DropzoneJsUploaderBundle\Chunk\FilesystemChunkStorage;
 use Jupi\DropzoneJsUploaderBundle\EventListener\CompletedUploadListener;
+use Jupi\DropzoneJsUploaderBundle\EventListener\PendingUploadListener;
 use Jupi\DropzoneJsUploaderBundle\EventListener\StorageCookieListener;
 use Jupi\DropzoneJsUploaderBundle\EventListener\UploadFailedListener;
 use Jupi\DropzoneJsUploaderBundle\Service\CompletedUploads;
@@ -47,8 +48,12 @@ return static function (ContainerConfigurator $container): void {
         ]);
 
     $services->set(DropzoneJsValueResolver::class)
-        ->args([service(UploadManager::class)])
         ->tag('controller.targeted_value_resolver', ['name' => DropzoneJsValueResolver::class]);
+
+    // After the attributes like #[IsGranted] (-10000, or above 0 before Symfony 8.1), same priority as #[MapUploadedFile]
+    $services->set(PendingUploadListener::class)
+        ->args([service(UploadManager::class)])
+        ->tag('kernel.event_listener', ['event' => KernelEvents::CONTROLLER_ARGUMENTS, 'priority' => -10100]);
 
     // After the exception has been logged (0), but before Symfony renders its own error page (-128)
     $services->set(UploadFailedListener::class)

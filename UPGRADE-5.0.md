@@ -8,6 +8,8 @@ Behavior
 
 - **The response of the controller is sent as is.** It was replaced by `SUCCESS` when its status code was 200.
 - **The controller isn't called anymore when the upload fails.** `null` now only means that some chunks are missing.
+- The upload is handled after the attributes of the controller, such as `#[IsGranted]`, instead of before them. The file
+  can't be used as their subject anymore.
 - The argument must be typed `?UploadedFile`, a `LogicException` is thrown otherwise.
 - Failures are rendered as `text/plain`. Their status code may be 409, 413 or 500 in addition to 400.
 - `dzuuid` must be a UUID, which is the case unless you customized it on the client side.

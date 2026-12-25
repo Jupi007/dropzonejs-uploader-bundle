@@ -98,6 +98,10 @@ class AppController extends AbstractController
 When the upload fails, the controller isn't called: an `UploadFailedException` is thrown, and rendered as a plain text
 response which is displayed by Dropzone.js.
 
+The upload is handled after the attributes of the controller, such as `#[IsGranted]` or `#[IsCsrfTokenValid]`: when they
+reject the request, nothing is stored. The file itself can't be used as the `subject` of `#[IsGranted]`, but the other
+arguments can.
+
 The attribute accepts two options, which override the bundle configuration:
 
 ```php

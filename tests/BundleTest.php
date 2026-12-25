@@ -167,12 +167,37 @@ final class BundleTest extends UploadTestCase
         $this->boot()->handle($this->createRequest('/not-nullable', $this->createFile('content')), catch: false);
     }
 
+    public function testNothingIsStoredWhenTheAccessIsDenied(): void
+    {
+        $kernel = $this->boot(security: true);
+
+        $response = $kernel->handle($this->createChunkRequest($this->createFile('AAAA'), 0, 2, uri: '/denied/docs'));
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame([], $response->headers->getCookies());
+        self::assertSame([], glob($this->workspace.'/chunks/*'));
+
+        // The access is checked first, even if the upload is invalid
+        self::assertSame(403, $kernel->handle(Request::create('/denied/docs', 'POST'))->getStatusCode());
+    }
+
+    public function testUploadIsHandledWhenTheAccessIsGranted(): void
+    {
+        $kernel = $this->boot(security: true);
+
+        $response = $kernel->handle($this->createChunkRequest($this->createFile('AAAA'), 0, 2, uri: '/granted/docs'));
+        self::assertSame('{"folder":"docs","content":null}', $response->getContent());
+
+        $response = $kernel->handle($this->createChunkRequest($this->createFile('BB'), 1, 2, uri: '/granted/docs'));
+        self::assertSame('{"folder":"docs","content":"AAAABB"}', $response->getContent());
+    }
+
     /**
      * @param array<string, mixed> $config
      */
-    private function boot(array $config = [], string $name = 'app'): TestKernel
+    private function boot(array $config = [], string $name = 'app', bool $security = false): TestKernel
     {
-        return $this->kernel = new TestKernel($this->workspace, $config, $name);
+        return $this->kernel = new TestKernel($this->workspace, $config, $name, $security);
     }
 
     private function createRequest(string $uri, UploadedFile $file, string $paramName = 'file'): Request
