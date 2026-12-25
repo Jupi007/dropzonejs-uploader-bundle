@@ -13,10 +13,12 @@ Behavior
 - The argument must be typed `?UploadedFile`, a `LogicException` is thrown otherwise.
 - Failures are rendered as `text/plain`. Their status code may be 409, 413 or 500 in addition to 400.
 - `dzuuid` must be a UUID, which is the case unless you customized it on the client side.
-- The files left inside the temp dir are removed after 24 hours, see the `upload_ttl` option.
+- The assembled file is removed at the end of the request if the controller hasn't moved it.
+- The interrupted uploads are removed from the temp dir after 24 hours, see the `upload_ttl` option.
+- When the controller fails, the whole file must be sent again: retrying its last chunk is rejected.
 - When a chunk is sent again after the upload succeeded, the previous response is sent without calling the controller.
 - The chunks of an upload must all be sent by the same user to the same URL.
-- A cookie limited to the upload URL is added to the responses of the chunked uploads.
+- A temporary cookie limited to the upload URL is added to the responses of the chunked uploads.
 - The bundle doesn't log anything by itself anymore, and the `dropzone_uploader` Monolog channel is removed. Failures are
   logged by Symfony, like any other exception.
 - The chunked uploads in progress during the deployment are lost.

@@ -106,13 +106,72 @@ final class BundleTest extends UploadTestCase
         self::assertSame(201, $this->sendChunk($first, 1, $cookies)->getStatusCode());
     }
 
-    public function testStorageCookieOfAnotherFileIsIgnored(): void
+    public function testServersWithoutSharedStorageAreDetectedWithSeveralFiles(): void
+    {
+        $first = $this->boot(['temp_dir' => $this->workspace.'/first'], 'first');
+        $second = $this->boot(['temp_dir' => $this->workspace.'/second'], 'second');
+        $uuids = [$this->uuid, '3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f'];
+        $cookies = [];
+
+        foreach ($uuids as $uuid) {
+            $this->uuid = $uuid;
+            $cookie = $this->sendChunk($first, 0, $cookies)->headers->getCookies()[0];
+            $cookies[$cookie->getName()] = (string) $cookie->getValue();
+        }
+
+        foreach ($uuids as $uuid) {
+            $this->uuid = $uuid;
+            self::assertSame(500, $this->sendChunk($second, 1, $cookies)->getStatusCode());
+        }
+    }
+
+    public function testStorageCookieIsRemovedOnceTheFileIsComplete(): void
     {
         $kernel = $this->boot();
-        $cookies = ['jupi_dropzone_js_uploader' => str_repeat('0', 64).'.other'];
 
-        self::assertSame(200, $this->sendChunk($kernel, 0, $cookies)->getStatusCode());
-        self::assertSame(201, $this->sendChunk($kernel, 1, $cookies)->getStatusCode());
+        $cookie = $this->sendChunk($kernel, 0)->headers->getCookies()[0];
+        self::assertFalse($cookie->isCleared());
+        self::assertGreaterThan(time(), $cookie->getExpiresTime());
+
+        $removed = $this->sendChunk($kernel, 1)->headers->getCookies()[0];
+        self::assertTrue($removed->isCleared());
+        self::assertSame($cookie->getName(), $removed->getName());
+        self::assertSame($cookie->getPath(), $removed->getPath());
+    }
+
+    public function testRedirectionIsSentAgain(): void
+    {
+        $kernel = $this->boot();
+        $this->sendChunk($kernel, 0, uri: '/redirect');
+
+        for ($i = 0; $i < 2; ++$i) {
+            $response = $this->sendChunk($kernel, 1, uri: '/redirect');
+
+            self::assertSame(303, $response->getStatusCode());
+            self::assertSame('/done', $response->headers->get('Location'));
+        }
+
+        self::assertSame(1, $kernel->processed);
+    }
+
+    public function testAssembledFileIsRemovedAtTheEndOfTheRequest(): void
+    {
+        $kernel = $this->boot();
+        $kernel->handle($this->createChunkRequest($this->createFile('AAAA'), 0, 2));
+        $request = $this->createChunkRequest($this->createFile('BB'), 1, 2);
+        $response = $kernel->handle($request);
+
+        self::assertCount(1, $this->findAssembledFiles());
+        $kernel->terminate($request, $response);
+        self::assertCount(0, $this->findAssembledFiles());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function findAssembledFiles(): array
+    {
+        return array_values(preg_grep('/\.[0-9a-f]{16}\z/', glob($this->workspace.'/chunks/*') ?: []) ?: []);
     }
 
     private function sendChunks(TestKernel $kernel): Response
@@ -125,9 +184,9 @@ final class BundleTest extends UploadTestCase
     /**
      * @param array<string, string> $cookies
      */
-    private function sendChunk(TestKernel $kernel, int $index, array $cookies = []): Response
+    private function sendChunk(TestKernel $kernel, int $index, array $cookies = [], string $uri = '/move'): Response
     {
-        $request = $this->createChunkRequest($this->createFile(['AAAA', 'BB'][$index]), $index, 2, uri: '/move');
+        $request = $this->createChunkRequest($this->createFile(['AAAA', 'BB'][$index]), $index, 2, uri: $uri);
         $request->cookies->add($cookies);
 
         return $kernel->handle($request);

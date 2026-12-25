@@ -17,16 +17,10 @@ final class StorageCookieListener
 {
     public function __invoke(ResponseEvent $event): void
     {
-        $request = $event->getRequest();
-        $value = $request->attributes->get(UploadManager::STORAGE_ATTRIBUTE);
+        $cookie = $event->getRequest()->attributes->get(UploadManager::STORAGE_ATTRIBUTE);
 
-        if (\is_string($value)) {
-            $event->getResponse()->headers->setCookie(Cookie::create(
-                UploadManager::STORAGE_COOKIE,
-                $value,
-                path: $request->getBaseUrl().$request->getPathInfo(),
-                secure: $request->isSecure(),
-            ));
+        if ($cookie instanceof Cookie) {
+            $event->getResponse()->headers->setCookie($cookie);
         }
     }
 }

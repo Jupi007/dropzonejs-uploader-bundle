@@ -17,8 +17,9 @@ final class CompletedUploads
 {
     private const KEY_PREFIX = 'jupi_dropzone_js_uploader.';
     private const TTL = 86400;
-    // Only reached when the process crashed, otherwise the upload is either saved or released
-    private const PROCESSING_TTL = 300;
+    // Only reached when the process crashed, otherwise the upload is either saved or released. It must be longer than
+    // the slowest controllers, which may transfer big files to a remote storage.
+    private const PROCESSING_TTL = 3600;
     private const PROCESSING = 'processing';
     private const HEADERS = ['Content-Type', 'Location'];
 
@@ -58,12 +59,13 @@ final class CompletedUploads
 
     /**
      * Only the successful responses are kept, the client may try again after the other ones.
+     * A redirection is successful too: the browser follows it, and Dropzone.js only sees the final response.
      */
     public function finish(string $uploadId, Response $response): void
     {
         $content = $response->getContent();
 
-        if (!$response->isSuccessful() || false === $content) {
+        if ((!$response->isSuccessful() && !$response->isRedirect()) || false === $content) {
             $this->cache->deleteItem(self::KEY_PREFIX.$uploadId);
 
             return;

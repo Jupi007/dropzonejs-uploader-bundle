@@ -6,6 +6,7 @@ namespace Symfony\Component\DependencyInjection\Loader\Configurator;
 
 use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
 use Jupi\DropzoneJsUploaderBundle\Chunk\FilesystemChunkStorage;
+use Jupi\DropzoneJsUploaderBundle\EventListener\AssembledFileListener;
 use Jupi\DropzoneJsUploaderBundle\EventListener\CompletedUploadListener;
 use Jupi\DropzoneJsUploaderBundle\EventListener\PendingUploadListener;
 use Jupi\DropzoneJsUploaderBundle\EventListener\StorageCookieListener;
@@ -37,6 +38,10 @@ return static function (ContainerConfigurator $container): void {
 
     $services->set(StorageCookieListener::class)
         ->tag('kernel.event_listener', ['event' => KernelEvents::RESPONSE]);
+
+    // After the listeners of the application, which may still need the file
+    $services->set(AssembledFileListener::class)
+        ->tag('kernel.event_listener', ['event' => KernelEvents::TERMINATE, 'priority' => -2048]);
 
     $services->set(UploadManager::class)
         ->args([

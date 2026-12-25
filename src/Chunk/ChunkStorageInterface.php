@@ -13,6 +13,9 @@ interface ChunkStorageInterface
      *
      * The chunks may arrive in any order, at the same time, and more than once.
      *
+     * The assembled file must only be returned once, and the chunks received afterwards must not alter it: they start
+     * a new upload. It's removed at the end of the request, unless the application has moved it.
+     *
      * @return string|null The local path of the assembled file, or null when some chunks are still missing
      *
      * @throws UploadFailedException When the chunk can't be accepted

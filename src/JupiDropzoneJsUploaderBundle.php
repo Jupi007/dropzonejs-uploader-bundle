@@ -24,7 +24,7 @@ final class JupiDropzoneJsUploaderBundle extends AbstractBundle
             ->defaultNull();
 
         $options->integerNode('upload_ttl')
-            ->info('Seconds after which the files left inside the temp dir are removed, 0 to keep them.')
+            ->info('Seconds after which the interrupted uploads are removed from the temp dir, 0 to keep them.')
             ->defaultValue(86400)
             ->min(0);
 

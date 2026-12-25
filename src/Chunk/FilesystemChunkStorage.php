@@ -15,13 +15,16 @@ use Symfony\Component\HttpFoundation\Response;
  * Next to each temp file, a JSON file records which chunks have been received. It's also used as a lock,
  * and outlives the upload until it expires, to recognize the chunks sent again once the file is complete.
  *
+ * Once complete, the temp file is renamed before the lock is released: it belongs to a single request, and the chunks
+ * sent afterwards can't alter it.
+ *
  * @phpstan-type State array{chunkSize: int, totalChunkCount: int, received: list<int>, completedBy: int|null}
  */
 final class FilesystemChunkStorage implements ChunkStorageInterface
 {
     private const FILE_PREFIX = 'phpdropzonejs';
-    // The files of the previous versions are named after a UUID
-    private const FILE_PATTERN = '/\A'.self::FILE_PREFIX.'([0-9a-f]{64}|[0-9a-f-]{36})(\.json)?\z/i';
+    // The files of the previous versions are named after a UUID, and the assembled ones have a random suffix
+    private const FILE_PATTERN = '/\A'.self::FILE_PREFIX.'([0-9a-f]{64}|[0-9a-f-]{36})(\.json|\.[0-9a-f]{16})?\z/i';
 
     private readonly Filesystem $filesystem;
 
@@ -41,6 +44,7 @@ final class FilesystemChunkStorage implements ChunkStorageInterface
         $directory = $this->getDirectory();
 
         $path = $directory.\DIRECTORY_SEPARATOR.self::FILE_PREFIX.$chunk->uploadId;
+        $assembledPath = null;
         $stateFile = $this->open($path.'.json', 'c+');
 
         try {
@@ -68,8 +72,10 @@ final class FilesystemChunkStorage implements ChunkStorageInterface
                 $state['received'][] = $chunk->index;
             }
 
-            if (null === $state['completedBy'] && \count($state['received']) === $chunk->totalChunkCount) {
+            if (\count($state['received']) === $chunk->totalChunkCount) {
                 $state['completedBy'] = $chunk->index;
+                $assembledPath = $path.'.'.bin2hex(random_bytes(8));
+                $this->filesystem->rename($path, $assembledPath);
             }
 
             $this->writeState($stateFile, $state);
@@ -82,7 +88,7 @@ final class FilesystemChunkStorage implements ChunkStorageInterface
             $this->removeExpiredFiles($directory);
         }
 
-        return null === $state['completedBy'] ? null : $path;
+        return $assembledPath;
     }
 
     public function getId(): string
@@ -143,7 +149,7 @@ final class FilesystemChunkStorage implements ChunkStorageInterface
             }
 
             // The client sends again the chunk which completed the file, so it didn't get a successful response.
-            // As the application has already moved the file, the client must not be told that everything went well.
+            // As the file has already been given to the application, the client must not be told that everything went well.
             if ($chunk->totalChunkCount > 1 && $state['completedBy'] === $chunk->index) {
                 throw new UploadFailedException('The file could not be processed, it must be sent again.', Response::HTTP_CONFLICT);
             }
@@ -152,6 +158,11 @@ final class FilesystemChunkStorage implements ChunkStorageInterface
         }
 
         if ($state['chunkSize'] !== $chunk->standardChunkSize || $state['totalChunkCount'] !== $chunk->totalChunkCount) {
+            // The file is being sent again, and its size has changed since the previous attempt was interrupted
+            if (0 === $chunk->index) {
+                return null;
+            }
+
             throw new UploadFailedException('The chunk doesn\'t match the previous ones.');
         }
 

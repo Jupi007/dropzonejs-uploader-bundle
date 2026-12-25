@@ -9,6 +9,8 @@ use Jupi\DropzoneJsUploaderBundle\Chunk\ChunkStorageInterface;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadAlreadyCompletedException;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadFailedException;
 use Jupi\DropzoneJsUploaderBundle\File\AssembledFile;
+use Symfony\Component\Filesystem\Exception\IOExceptionInterface;
+use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -24,16 +26,22 @@ final class UploadManager
     public const COMPLETED_ATTRIBUTE = '_jupi_dropzone_js_uploader_completed';
 
     /**
-     * The request attribute set to the value of the storage cookie.
+     * The request attribute set to the path of the file assembled by the request.
+     *
+     * @internal
+     */
+    public const ASSEMBLED_ATTRIBUTE = '_jupi_dropzone_js_uploader_assembled';
+
+    /**
+     * The request attribute set to the storage cookie to add to the response.
      *
      * @internal
      */
     public const STORAGE_ATTRIBUTE = '_jupi_dropzone_js_uploader_storage';
 
-    /**
-     * @internal
-     */
-    public const STORAGE_COOKIE = 'jupi_dropzone_js_uploader';
+    private const STORAGE_COOKIE_PREFIX = 'jupi_dropzone_js_uploader_';
+    // Renewed by each chunk, so that the cookies of the interrupted uploads don't accumulate
+    private const STORAGE_COOKIE_TTL = 3600;
 
     public function __construct(
         private readonly ChunkStorageInterface $chunkStorage,
@@ -74,14 +82,21 @@ final class UploadManager
             throw new UploadAlreadyCompletedException($response);
         }
 
-        $this->checkStorage($request, $chunk);
-        $path = $this->chunkStorage->store($chunk);
+        try {
+            $this->checkStorage($request, $chunk);
+            $path = $this->chunkStorage->store($chunk);
+        } catch (IOExceptionInterface $e) {
+            // The original message contains a path of the server, so it isn't sent to the client
+            throw new UploadFailedException('The file could not be stored on the server.', Response::HTTP_INTERNAL_SERVER_ERROR, $e);
+        }
 
         if (null === $path) {
             return null;
         }
 
         $this->completedUploads?->start($chunk->uploadId);
+        $this->setStorageCookie($request, $chunk, null);
+        $request->attributes->set(self::ASSEMBLED_ATTRIBUTE, $path);
         $request->attributes->set(self::COMPLETED_ATTRIBUTE, $chunk->uploadId);
 
         return new AssembledFile($path, $file->getClientOriginalName());
@@ -89,23 +104,39 @@ final class UploadManager
 
     /**
      * Without this check, each server would accept a part of the chunks and the file would be silently lost.
+     *
+     * Each upload has its own cookie, because Dropzone.js sends several files at the same time.
      */
     private function checkStorage(Request $request, Chunk $chunk): void
     {
-        $value = $chunk->uploadId.'.'.$this->chunkStorage->getId();
-        $previous = $request->cookies->get(self::STORAGE_COOKIE);
+        $id = $this->chunkStorage->getId();
+        $previous = $request->cookies->get($this->getStorageCookieName($chunk));
 
-        // The cookie may come from another file. The first chunk is always accepted, to be able to send the file again.
-        if (
-            $chunk->index > 0
-            && \is_string($previous)
-            && str_starts_with($previous, $chunk->uploadId.'.')
-            && $previous !== $value
-        ) {
+        // The first chunk is always accepted, to be able to send the file again
+        if ($chunk->index > 0 && null !== $previous && $previous !== $id) {
             throw new UploadFailedException('The chunks were received by servers which don\'t share the same storage.', Response::HTTP_INTERNAL_SERVER_ERROR);
         }
 
-        $request->attributes->set(self::STORAGE_ATTRIBUTE, $value);
+        $this->setStorageCookie($request, $chunk, $id);
+    }
+
+    /**
+     * @param string|null $id Null to remove the cookie
+     */
+    private function setStorageCookie(Request $request, Chunk $chunk, ?string $id): void
+    {
+        $request->attributes->set(self::STORAGE_ATTRIBUTE, Cookie::create(
+            $this->getStorageCookieName($chunk),
+            $id,
+            null === $id ? 1 : time() + self::STORAGE_COOKIE_TTL,
+            $request->getBaseUrl().$request->getPathInfo(),
+            secure: $request->isSecure(),
+        ));
+    }
+
+    private function getStorageCookieName(Chunk $chunk): string
+    {
+        return self::STORAGE_COOKIE_PREFIX.substr($chunk->uploadId, 0, 16);
     }
 
     /**

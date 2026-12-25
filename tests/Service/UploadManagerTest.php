@@ -12,6 +12,7 @@ use Jupi\DropzoneJsUploaderBundle\File\AssembledFile;
 use Jupi\DropzoneJsUploaderBundle\Service\UploadManager;
 use Jupi\DropzoneJsUploaderBundle\Tests\Fixtures\UploadTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
@@ -108,6 +109,23 @@ final class UploadManagerTest extends UploadTestCase
         self::assertNull($send('bob', 'EVIL', 1));
         self::assertNull($send('bob', 'EVIL', 1));
         self::assertSame('AAAABB', $send('alice', 'BB', 1)?->getContent());
+    }
+
+    public function testStorageErrorDoesNotLeakThePath(): void
+    {
+        // A file can't be used as a directory
+        $path = $this->workspace.'/not-a-directory';
+        $this->filesystem->dumpFile($path, '');
+        $manager = new UploadManager(new FilesystemChunkStorage($path));
+
+        try {
+            $manager->handle($this->createChunkRequest($this->createFile('AAAA'), 0, 2));
+            self::fail('The upload should have been rejected.');
+        } catch (UploadFailedException $e) {
+            self::assertSame(500, $e->getStatusCode());
+            self::assertStringNotContainsString($path, $e->getMessage());
+            self::assertInstanceOf(IOException::class, $e->getPrevious());
+        }
     }
 
     private function createSingleRequest(UploadedFile $file, string $paramName = 'file'): Request

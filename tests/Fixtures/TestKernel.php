@@ -13,6 +13,8 @@ use Symfony\Bundle\SecurityBundle\SecurityBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\RedirectResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
@@ -84,6 +86,13 @@ final class TestKernel extends Kernel
         return new JsonResponse(['id' => ++$this->processed], 201);
     }
 
+    public function redirect(#[MapDropzoneJsUpload] ?UploadedFile $file): Response
+    {
+        $response = $this->move($file);
+
+        return null === $file ? $response : new RedirectResponse('/done', 303);
+    }
+
     public function picture(#[MapDropzoneJsUpload(paramName: 'picture', maxFileSize: 3)] ?UploadedFile $file): JsonResponse
     {
         return new JsonResponse(['content' => $file?->getContent()]);
@@ -121,6 +130,7 @@ final class TestKernel extends Kernel
     {
         $routes->add('upload', '/upload')->controller('kernel::upload');
         $routes->add('move', '/move')->controller('kernel::move');
+        $routes->add('redirect', '/redirect')->controller('kernel::redirect');
         $routes->add('picture', '/picture')->controller('kernel::picture');
         $routes->add('not_nullable', '/not-nullable')->controller('kernel::notNullable');
         $routes->add('denied', '/denied/{folder}')->controller('kernel::denied');

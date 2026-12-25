@@ -8,6 +8,7 @@ use Jupi\DropzoneJsUploaderBundle\Chunk\FilesystemChunkStorage;
 use Jupi\DropzoneJsUploaderBundle\Exception\UploadFailedException;
 use Jupi\DropzoneJsUploaderBundle\Tests\Fixtures\UploadTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 
 final class FilesystemChunkStorageTest extends UploadTestCase
 {
@@ -65,20 +66,10 @@ final class FilesystemChunkStorageTest extends UploadTestCase
         $this->assertAssembled('AAAABBBBCC', $this->store('CC', 2, 3));
     }
 
-    public function testCompletingChunkRetriedBeforeTheFileIsMoved(): void
+    public function testAssembledFileIsOnlyReturnedOnce(): void
     {
         $this->store('AAAA', 0, 2);
-        $this->assertAssembled('AAAABB', $this->store('BB', 1, 2));
-
-        // The controller failed before moving the file, so it gets another chance
-        $this->assertAssembled('AAAABB', $this->store('BB', 1, 2));
-    }
-
-    public function testCompletingChunkRetriedAfterTheFileIsMoved(): void
-    {
-        $this->store('AAAA', 0, 2);
-        $this->store('BB', 1, 2);
-        $this->filesystem->remove($this->getPath());
+        $path = $this->store('BB', 1, 2);
 
         // Dropzone.js may retry several times
         $this->assertRejected(409, fn () => $this->store('BB', 1, 2));
@@ -86,16 +77,68 @@ final class FilesystemChunkStorageTest extends UploadTestCase
 
         self::assertNull($this->store('AAAA', 0, 2));
         $this->assertAssembled('AAAABB', $this->store('BB', 1, 2));
+        $this->assertAssembled('AAAABB', $path);
     }
 
-    public function testFileCanBeSentAgainWithTheSameUuid(): void
+    /**
+     * @param list<string> $chunks
+     */
+    #[DataProvider('provideNewContents')]
+    public function testFileCanBeSentAgainWithTheSameUuid(array $chunks): void
     {
-        // Dropzone.js keeps the same UUID when the user sends the file again
-        for ($i = 0; $i < 2; ++$i) {
-            self::assertNull($this->store('AAAA', 0, 2));
-            $this->assertAssembled('AAAABB', $this->store('BB', 1, 2));
-            $this->filesystem->remove($this->getPath());
+        $this->store('AAAA', 0, 3);
+        $this->store('BBBB', 1, 3);
+        $previous = $this->store('CC', 2, 3);
+
+        // Dropzone.js keeps the same UUID, but its "transformFile" option may return another content
+        $path = null;
+        foreach ($chunks as $index => $chunk) {
+            self::assertNull($path);
+            $path = $this->store($chunk, $index, \count($chunks));
         }
+
+        $this->assertAssembled(implode('', $chunks), $path);
+        $this->assertAssembled('AAAABBBBCC', $previous);
+    }
+
+    /**
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function provideNewContents(): iterable
+    {
+        yield 'same content' => [['AAAA', 'BBBB', 'CC']];
+        yield 'same size' => [['DDDD', 'EEEE', 'FF']];
+        yield 'smaller last chunk' => [['DDDD', 'EEEE', 'F']];
+        yield 'fewer chunks' => [['DDDD', 'EE']];
+        yield 'more chunks' => [['DDDD', 'EEEE', 'FFFF', 'GG']];
+    }
+
+    public function testInterruptedUploadCanBeSentAgainWithAnotherSize(): void
+    {
+        self::assertNull($this->store('AAAA', 0, 3));
+        self::assertNull($this->store('BBBB', 1, 3));
+
+        self::assertNull($this->store('CCCC', 0, 2));
+        $this->assertAssembled('CCCCDD', $this->store('DD', 1, 2));
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function testConcurrentChunks(): void
+    {
+        $content = 'AAAABBBBCCCCDDDDEEEEFFFFGGGGHH';
+        $chunks = str_split($content, self::CHUNK_SIZE);
+
+        $this->assertAssembled($content, $this->storeConcurrently($chunks, \count($chunks)));
+    }
+
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function testAssembledFileIsOnlyReturnedToOneOfTheConcurrentRequests(): void
+    {
+        $this->store('AAAA', 0, 2);
+
+        $this->assertAssembled('AAAABB', $this->storeConcurrently(array_fill(0, 8, 'BB'), 2, 1));
     }
 
     public function testChunkFromAnotherFileIsRejected(): void
@@ -176,6 +219,59 @@ final class FilesystemChunkStorageTest extends UploadTestCase
     private function store(string $content, int $index, int $totalChunkCount): ?string
     {
         return $this->storage->store($this->createChunk($content, $index, $totalChunkCount));
+    }
+
+    /**
+     * Stores each chunk in its own process, and checks that only one of them gets the assembled file.
+     *
+     * @param list<string> $contents
+     * @param int|null     $index    The index of all the chunks, their position inside the list when null
+     */
+    private function storeConcurrently(array $contents, int $totalChunkCount, ?int $index = null): string
+    {
+        $start = microtime(true) + 0.1;
+        $pids = [];
+
+        foreach ($contents as $i => $content) {
+            $chunk = $this->createChunk($content, $index ?? $i, $totalChunkCount);
+            $pid = pcntl_fork();
+            self::assertNotSame(-1, $pid);
+
+            if (0 === $pid) {
+                try {
+                    @time_sleep_until($start);
+                    $result = $this->storage->store($chunk) ?? '';
+                } catch (UploadFailedException) {
+                    $result = '';
+                } catch (\Throwable $e) {
+                    $result = 'Error: '.$e->getMessage();
+                }
+
+                file_put_contents($this->workspace.'/result'.$i, $result);
+                // Skips the shutdown of PHPUnit, which belongs to the parent process
+                posix_kill(posix_getpid(), \SIGKILL);
+            }
+
+            $pids[] = $pid;
+        }
+
+        foreach ($pids as $pid) {
+            pcntl_waitpid($pid, $status);
+        }
+
+        $paths = [];
+        foreach (array_keys($contents) as $i) {
+            $result = file_get_contents($this->workspace.'/result'.$i);
+            self::assertIsString($result);
+
+            if ('' !== $result) {
+                $paths[] = $result;
+            }
+        }
+
+        self::assertCount(1, $paths, implode("\n", $paths));
+
+        return $paths[0];
     }
 
     private function getPath(): string
